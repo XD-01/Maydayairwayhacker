@@ -1,0 +1,10 @@
+*
+!.gitignore
+!README.md
+!dist
+!dist/MaydayCasino.exe
+!casino_tool
+!casino_tool/**
+casino_tool/**/bin/
+casino_tool/**/obj/
+casino_tool/artifact/*.dll
