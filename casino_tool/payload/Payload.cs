@@ -70,7 +70,7 @@ namespace CasinoOverlay
         private FieldInfo bPhase, bDCards, bDCount;
         private FieldInfo fListed;
         private PropertyInfo pIsServerM, pIsServerB, pGSInstance, pMoney, pGSIsServer, pLocal;
-        private MethodInfo mApplyAccess, mMultText;
+        private MethodInfo mApplyAccess, mMultText, mServerAddMoney;
 
         private readonly Dictionary<Type, MethodInfo> devCache = new Dictionary<Type, MethodInfo>();
 
@@ -92,12 +92,17 @@ namespace CasinoOverlay
         private static int raceLane = 0;
         private static string moneyText = "100000";
 
+        private const int MoneyMax = 1000000000;
+        private static bool moneyLock;
+        private static int moneyTarget = 100000;
+        private static bool prefsLoaded;
+
         private string toastText;
         private float toastUntil;
         private int tick;
 
         private GUIStyle labelStyle, centerStyle, btnStyle, winStyle, smallStyle, fieldStyle;
-        private Rect winRect = new Rect(30f, 50f, 486f, 502f);
+        private Rect winRect = new Rect(30f, 50f, 486f, 532f);
 
         private void Update()
         {
@@ -112,6 +117,7 @@ namespace CasinoOverlay
             }
 
             tick++;
+            LoadPrefs();
             if (!reported)
             {
                 reported = true;
@@ -142,6 +148,7 @@ namespace CasinoOverlay
 
             if (!unlocked) UnlockDevMenu();
             if (tick % 20 == 1) Rescan();
+            if (tick % 30 == 5) KeepMoney();
             if (safe) ForceSafe();
             if (penguinSafe) ForcePenguin();
             if (toastText != null && Time.unscaledTime > toastUntil) toastText = null;
@@ -221,6 +228,7 @@ namespace CasinoOverlay
                 if (tRules != null) mMultText = tRules.GetMethod("MultText", Any);
                 if (tDev != null) fListed = tDev.GetField("listedDecision", Any);
                 if (tDevMenu != null) mApplyAccess = tDevMenu.GetMethod("ApplyAccess", Any);
+                if (tGame != null) mServerAddMoney = tGame.GetMethod("ServerAddMoney", Any);
             }
             catch (Exception e)
             {
@@ -277,21 +285,104 @@ namespace CasinoOverlay
         {
             try
             {
-                object gs = pGSInstance != null ? pGSInstance.GetValue(null) : null;
-                if (gs == null || pMoney == null) return;
-                if (pGSIsServer != null && !(bool)pGSIsServer.GetValue(gs)) { Toast("非房主"); return; }
+                object gs = GameStateObj();
+                if (gs == null) return;
+                if (!IsHost(gs)) { Toast("非房主"); return; }
 
                 int cur = (int)pMoney.GetValue(gs);
                 long next = (long)cur + amount;
-                if (next > int.MaxValue) next = int.MaxValue;
-                if (next < 0) next = 0;
-                pMoney.SetValue(gs, (int)next);
+                ApplyMoney(gs, next);
                 Toast("+" + amount);
             }
             catch (Exception e)
             {
                 Debug.LogWarning("[CasinoOverlay] 加钱失败: " + e.Message);
             }
+        }
+
+        private object GameStateObj()
+        {
+            try { return pGSInstance != null ? pGSInstance.GetValue(null) : null; }
+            catch { return null; }
+        }
+
+        private bool IsHost(object gs)
+        {
+            try { return pGSIsServer == null || (bool)pGSIsServer.GetValue(gs); }
+            catch { return false; }
+        }
+
+        private void ApplyMoney(object gs, long value)
+        {
+            if (value > MoneyMax) value = MoneyMax;
+            if (value < 0) value = 0;
+            moneyTarget = (int)value;
+            moneyText = moneyTarget.ToString();
+            moneyLock = true;
+            WriteMoney(gs, moneyTarget);
+            SavePrefs();
+        }
+
+        private void WriteMoney(object gs, int target)
+        {
+            if (gs == null || pMoney == null) return;
+            int cur = (int)pMoney.GetValue(gs);
+            int delta = target - cur;
+            if (delta == 0) return;
+
+            if (mServerAddMoney != null)
+            {
+                try
+                {
+                    mServerAddMoney.Invoke(gs, new object[] { delta, "ledger.dev", null });
+                    if ((int)pMoney.GetValue(gs) == target) return;
+                }
+                catch { }
+            }
+
+            try { pMoney.SetValue(gs, target); }
+            catch (Exception e) { Debug.LogWarning("[CasinoOverlay] 设钱失败: " + e.Message); }
+        }
+
+        private void KeepMoney()
+        {
+            LoadPrefs();
+            if (!moneyLock || moneyTarget <= 0) return;
+            object gs = GameStateObj();
+            if (gs == null || pMoney == null) return;
+            if (!IsHost(gs)) return;
+
+            try
+            {
+                if ((int)pMoney.GetValue(gs) < moneyTarget) WriteMoney(gs, moneyTarget);
+            }
+            catch { }
+        }
+
+        private static void LoadPrefs()
+        {
+            if (prefsLoaded) return;
+            prefsLoaded = true;
+            try
+            {
+                moneyLock = PlayerPrefs.GetInt("co.lock", 0) == 1;
+                int t = PlayerPrefs.GetInt("co.target", 100000);
+                if (t < 0) t = 0;
+                moneyTarget = t > 0 ? t : 100000;
+                moneyText = moneyTarget.ToString();
+            }
+            catch { }
+        }
+
+        private static void SavePrefs()
+        {
+            try
+            {
+                PlayerPrefs.SetInt("co.lock", moneyLock ? 1 : 0);
+                PlayerPrefs.SetInt("co.target", moneyTarget);
+                PlayerPrefs.Save();
+            }
+            catch { }
         }
 
         private void ForceSafe()
@@ -493,6 +584,11 @@ namespace CasinoOverlay
             if (Toggle(352f, y, 110f, 24f, "暗牌", showHole)) showHole = !showHole;
             y += 30f;
 
+            if (Toggle(10f, y, 110f, 24f, "锁钱", moneyLock)) { moneyLock = !moneyLock; SavePrefs(); }
+            Labels.Draw(new Rect(124f, y, 60f, 24f), "保底", Gold, TextAnchor.MiddleLeft);
+            Txt(186f, y, 120f, 24f, moneyTarget.ToString());
+            y += 30f;
+
             Labels.Draw(new Rect(10f, y, 50f, 24f), "注额", Gold, TextAnchor.MiddleLeft);
             if (Btn(62f, y, 30f, 24f, "-")) bet = Mathf.Max(100, bet / 10);
             Txt(96f, y, 110f, 24f, bet.ToString());
@@ -565,15 +661,13 @@ namespace CasinoOverlay
         {
             int v;
             if (!int.TryParse(moneyText, out v)) { Toast("金额无效"); return; }
-            if (v < 0) v = 0;
             try
             {
-                object gs = pGSInstance != null ? pGSInstance.GetValue(null) : null;
+                object gs = GameStateObj();
                 if (gs == null || pMoney == null) return;
-                if (pGSIsServer != null && !(bool)pGSIsServer.GetValue(gs)) { Toast("非房主"); return; }
-                if (v > int.MaxValue) v = int.MaxValue;
-                pMoney.SetValue(gs, v);
-                Toast("=" + v);
+                if (!IsHost(gs)) { Toast("非房主"); return; }
+                ApplyMoney(gs, v);
+                Toast("=" + moneyTarget);
             }
             catch (Exception e) { Debug.LogWarning("[CasinoOverlay] 设钱失败: " + e.Message); }
         }

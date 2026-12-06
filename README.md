@@ -16,7 +16,7 @@
 | Roulette 轮盘 | 指定 0~36 号码强开；红 / 黑 / 单 / 双 / 大 / 小 一键押注并强开对应结果；清除强开 |
 | Race 赛小鸡 | 指定 1~4 车道，押注与该道冠军一起下发 |
 | Penguin 企鹅跳板 | 单步指定「下一步安全 / 下一步爆」，或持续每步安全 |
-| 钱包 | 加一千 / 一万 / 十万 / 百万，或输入任意金额直接设为（房主写 SyncVar，全房间同步） |
+| 钱包 | 加一千 / 一万 / 十万 / 百万，或输入任意金额直接设为（房主写 SyncVar，全房间同步）；「锁钱」开关会维持保底金额，读档或当日重开后自动补回 |
 
 下注额可调（100 ~ 1000 万，×10 步进），每次操作前自动把注额下发给机台，所以赔率按你设的注额结算。
 
@@ -36,6 +36,12 @@
 | `Alt+4` / `Alt+5` / `Alt+6` | 加 1 千 / 1 万 / 100 万 |
 
 菜单里「恢复」按钮会还原到原始 `Assembly-CSharp.dll`（备份文件为 `Assembly-CSharp.dll.orig`）。
+
+## 钱被还原 / 提示钱不够
+
+游戏每天开始时会把钱包做成「日初检查点」（`Mayday.Save.SaveRunner`，`core.run` 里的 `money`）。读档继续、当日失败重开都会把钱包**回滚到日初金额**，所以中途改的钱会在第二天消失，随后所有购买都提示 `not enough money`。
+
+菜单里的「锁钱」就是针对这一点：打开后记住你的保底金额（写入 `PlayerPrefs`），每半秒检查一次，只要钱包低于保底就用游戏自己的 `ServerAddMoney(delta, "ledger.dev")` 补回来，跨读档、跨重开都有效。改钱会自动打开「锁钱」并把新金额记为保底；不需要时手动关掉即可。改钱与补钱都优先走游戏自己的 `ServerAddMoney`，账本与 `TotalEarned` 保持一致。
 
 ## 构建
 
@@ -74,7 +80,7 @@ MaydayCasino.exe -selftest   # 校验补丁 IL 是否正确
 1. 注入器用 Mono.Cecil 在 `Mayday.CoreBoot.Boot`（`[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]`）方法体开头插入一段 `try { Assembly.LoadFrom(...) } catch {}`，把 `CasinoOverlay\CasinoOverlayPayload.dll` 加载进来。
 2. 载荷订阅 `SceneManager.sceneLoaded` / `activeSceneChanged`，在场景加载后创建常驻 GameObject，挂上 IMGUI 叠加层。
 3. 叠加层全部走反射，不引用游戏程序集：
-   - 钱包：写 `Mayday.GameState` 的 `NetworkMoney`（SyncVar setter，仅房主可写，写完全房间同步）。
+   - 钱包：优先调用 `GameState.ServerAddMoney(delta, "ledger.dev")`（与游戏自带 DevMoney 同一条路径），失败时才回退到写 `NetworkMoney`（SyncVar setter，仅房主可写，写完全房间同步）；金额夹在 0 ~ 10 亿，避免溢出。
    - 机台操作：调用各机台自带的 `DevCommand(string[] args, PlayerNet who)` 开发者指令（`amount` / `spin` / `chip` / `race` / `force` 等）。
    - 透视：读 `CasinoMines.serverLayout` 位掩码与 `tiles` 的屏幕坐标；`CasinoMinesRules.MultText` 取下一格倍率。
    - 暗牌：读 `CasinoBlackjack.holeRank` 与 `round.dCards`，按 21 点规则算总点数。
